@@ -10,13 +10,16 @@ test('the public favicon is the Flisk SVG, without sign-in or external requests'
   expect(await res.text()).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
 });
 
-test('the sitemap lists only the public landing page', async () => {
+test('the sitemap lists the English landing page and its Hindi twin, each with the full hreflang set', async () => {
   const res = await get('/sitemap.xml');
   expect(res.status).toBe(200);
   expect(res.headers.get('content-type')).toBe('application/xml; charset=utf-8');
   const xml = await res.text();
-  expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
-  expect(xml.match(/<loc>.*?<\/loc>/g)).toEqual(['<loc>https://analytics.flisk.si/</loc>']);
+  expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">');
+  expect(xml.match(/<loc>.*?<\/loc>/g)).toEqual(['<loc>https://analytics.flisk.si/</loc>', '<loc>https://analytics.flisk.si/hi/</loc>']);
+  for (const block of xml.split('<url>').slice(1)) {
+    expect(block.match(/hreflang="[^"]+" href="[^"]+"/g)).toEqual(['hreflang="en" href="https://analytics.flisk.si/"', 'hreflang="hi" href="https://analytics.flisk.si/hi/"', 'hreflang="x-default" href="https://analytics.flisk.si/"']);
+  }
 });
 
 test('llms.txt describes the service and its authenticated tools', async () => {

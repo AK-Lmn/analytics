@@ -15,10 +15,13 @@ export function publicFile(path, method, origin) {
   if (!Object.hasOwn(TYPES, path)) return null;
   if (method !== 'GET' && method !== 'HEAD') return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } });
   const home = new URL('/', origin).href;
+  const hiHome = new URL('/hi/', origin).href;
+  // Every URL lists the whole set, itself included.
+  const alternates = [['en', home], ['hi', hiHome], ['x-default', home]].map(([l, u]) => `<xhtml:link rel="alternate" hreflang="${l}" href="${u}"/>`).join('');
   const bodies = {
     '/favicon.ico': FAVICON,
     '/sitemap.xml': `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${home}</loc></url></urlset>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml"><url><loc>${home}</loc>${alternates}</url><url><loc>${hiHome}</loc>${alternates}</url></urlset>
 `,
     '/llms.txt': `# Flisk Analytics
 

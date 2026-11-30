@@ -55,6 +55,11 @@ async function route(request, env) {
     return new Response(null, { status: 405, headers: CORS });
   }
   if (path === '/health') return json(200, { ok: true });
+  // The Hindi landing page is public, like the signed-out English one at /. No redirect by browser language.
+  if (path === '/hi' || path === '/hi/') {
+    if (method !== 'GET' && method !== 'HEAD') return new Response(null, { status: 405, headers: { allow: 'GET, HEAD', ...SECURITY } });
+    return html(loginPage('', 'hi'));
+  }
   const file = publicFile(path, method, env.PUBLIC_ORIGIN || url.origin);
   if (file) return file;
 

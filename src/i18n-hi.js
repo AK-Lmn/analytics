@@ -1,0 +1,19 @@
+// Hindi for the public landing page at /hi/ (English stays the default at /). Keys are the exact English strings of
+// the sign-in page in ui.js; a string with no entry here stays English. Product and brand names stay in Latin script.
+export const HI = {
+  'Sign in · Flisk Analytics': 'साइन इन · Flisk Analytics',
+  'Know who comes to your site.': 'जानिए कि आपकी साइट पर कौन आता है।',
+  'See where your visitors come from, with no cookies and no consent banner. One GitHub login works across all Flisk sites.': 'देखिए कि आपके विज़िटर कहाँ से आते हैं, बिना कुकी और बिना सहमति बैनर के। एक GitHub लॉगिन सभी Flisk साइटों पर चलता है।',
+  'Get a free API key': 'मुफ़्त API कुंजी पाएँ',
+  'No card. Sign in with GitHub.': 'कार्ड की ज़रूरत नहीं। GitHub से साइन इन करें।',
+  'Cookies set on your visitors': 'आपके विज़िटरों पर सेट की गई कुकी',
+  'No cookies, no consent banner': 'न कुकी, न सहमति बैनर',
+  'One script tag, under 1 KB': 'एक स्क्रिप्ट टैग, 1 KB से कम',
+  'Same GitHub login as chat, fleet, inference': 'chat, fleet, inference जैसा ही GitHub लॉगिन',
+  'Skip to content': 'मुख्य सामग्री पर जाएँ',
+  'Cookieless analytics for the Flisk sites: a small script counts pageviews without cookies or a consent banner, with private numbers.': 'Flisk साइटों के लिए कुकी-रहित एनालिटिक्स: एक छोटी स्क्रिप्ट बिना कुकी और बिना सहमति बैनर के पेजव्यू गिनती है, और आँकड़े निजी रहते हैं।',
+  'Cookieless web analytics for the Flisk sites.': 'Flisk साइटों के लिए कुकी-रहित वेब एनालिटिक्स।',
+  'Privacy-friendly website analytics for your sites.': 'आपकी साइटों के लिए गोपनीयता-अनुकूल वेबसाइट एनालिटिक्स।',
+};
+
+export const tr = (lang, s) => (lang === 'hi' ? HI[s] ?? s : s);
