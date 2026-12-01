@@ -126,7 +126,7 @@ const withShare = (list, total) => list.map((x) => ({ ...x, n: total ? `${Math.r
 async function panel(env, site, w, key, sql) {
   if (key === 'languages') return languages(site, w, sql);
   const col = PANELS[key], kind = KIND[key] || '';
-  const agg = kind ? 'SUM(_sample_interval)' : 'COUNT(DISTINCT ${PERSON})';
+  const agg = kind ? 'SUM(_sample_interval)' : `COUNT(DISTINCT ${PERSON})`;
   const rows = await sql(`SELECT ${col} AS k, ${agg} AS v ${base(site, win(w), kind)} AND ${col} != '' GROUP BY k ORDER BY v DESC LIMIT 10`);
   if (key === 'visitorlangs') return withShare(rows.map((r) => ({ k: nameOf(String(r.k)), code: String(r.k), v: num(r.v) })), num((await sql(`SELECT COUNT(DISTINCT ${PERSON}) AS uv ${base(site, win(w))}`))[0]?.uv));
   return rows.map((r) => ({ k: String(r.k), v: num(r.v) }));

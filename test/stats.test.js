@@ -136,3 +136,14 @@ test('siteLogs: newest events, kind filter, limit clamp, cache, bad domain', asy
   expect(seen).toHaveLength(1);
   expect(await siteLogs({}, "x'; DROP", {}, { sql, cache })).toBeNull();
 });
+
+test('every visitor count groups by city and no query keeps a raw ${...} placeholder', async () => {
+  const seen = [];
+  const sql = async (q) => { seen.push(q); return []; };
+  await siteStats({}, 'flisk.sh', '30d', ['sources', 'countries', 'pages', 'visitorlangs'], { sql, cache: fakeCache() });
+  expect(seen.length).toBeGreaterThan(5);
+  for (const q of seen) expect(q).not.toContain('${');
+  const counts = seen.filter((q) => q.includes('COUNT(DISTINCT'));
+  expect(counts.length).toBeGreaterThan(5);
+  for (const q of counts.filter((x) => !x.includes('blob9) AS visits') || x.includes('blob12'))) expect(q).toContain("if(blob12 != ''");
+});
