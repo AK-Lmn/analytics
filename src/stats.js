@@ -4,6 +4,8 @@
 import { languagesToAdd, nameOf, suggestLanguages } from './languages.js';
 
 const DATASET = 'flisk_analytics';
+// One person per city: the same country + city (blob4 + blob12) counts as one visitor. No city known: fall back to the daily hash (blob8).
+const PERSON = "if(blob12 != '', concat(blob4, '/', blob12), blob8)";
 export const RANGES = { today: { n: 1, step: 'HOUR', ttl: 60 }, '7d': { n: 7, step: 'DAY', ttl: 300 }, '30d': { n: 30, step: 'DAY', ttl: 600 }, '12m': { n: 365, step: 'WEEK', ttl: 3600 } };
 export const PANELS = {
   channels: 'blob3', sources: 'blob2', campaigns: 'blob10', themes: 'blob13', pages: 'blob1',
@@ -97,9 +99,9 @@ export function fillSeries(rows, range, now = Date.now()) {
 async function overview(env, site, w, sql) {
   const { step } = w;
   const [cur, prev, series, sess] = await Promise.all([
-    sql(`SELECT SUM(_sample_interval) AS pv, COUNT(DISTINCT blob8) AS uv, COUNT(DISTINCT blob9) AS visits ${base(site, win(w))}`),
-    sql(`SELECT SUM(_sample_interval) AS pv, COUNT(DISTINCT blob8) AS uv, COUNT(DISTINCT blob9) AS visits ${base(site, win(w, true))}`),
-    sql(`SELECT toStartOfInterval(timestamp, INTERVAL '1' ${step}) AS t, COUNT(DISTINCT blob8) AS v, SUM(_sample_interval) AS pv, COUNT(DISTINCT blob9) AS vs ${base(site, win(w))} GROUP BY t ORDER BY t`),
+    sql(`SELECT SUM(_sample_interval) AS pv, COUNT(DISTINCT ${PERSON}) AS uv, COUNT(DISTINCT blob9) AS visits ${base(site, win(w))}`),
+    sql(`SELECT SUM(_sample_interval) AS pv, COUNT(DISTINCT ${PERSON}) AS uv, COUNT(DISTINCT blob9) AS visits ${base(site, win(w, true))}`),
+    sql(`SELECT toStartOfInterval(timestamp, INTERVAL '1' ${step}) AS t, COUNT(DISTINCT ${PERSON}) AS v, SUM(_sample_interval) AS pv, COUNT(DISTINCT blob9) AS vs ${base(site, win(w))} GROUP BY t ORDER BY t`),
     // Bounce and duration need a subquery. If Analytics Engine refuses it these two show a dash instead of failing the page.
     sql(`SELECT COUNT() AS sessions, SUM(IF(pv = 1, 1, 0)) AS bounces, AVG(dur) AS dur FROM (SELECT blob9 AS sid, SUM(_sample_interval) AS pv, toUnixTimestamp(MAX(timestamp)) - toUnixTimestamp(MIN(timestamp)) AS dur ${base(site, win(w))} GROUP BY sid)`).catch(() => null),
   ]);
@@ -113,7 +115,7 @@ async function overview(env, site, w, sql) {
 }
 
 async function languages(site, w, sql) {
-  const top = (col, limit) => sql(`SELECT ${col} AS k, COUNT(DISTINCT blob8) AS v ${base(site, win(w))} AND ${col} != '' GROUP BY k ORDER BY v DESC LIMIT ${limit}`).then((r) => r.map((x) => ({ k: String(x.k), v: num(x.v) })));
+  const top = (col, limit) => sql(`SELECT ${col} AS k, COUNT(DISTINCT ${PERSON}) AS v ${base(site, win(w))} AND ${col} != '' GROUP BY k ORDER BY v DESC LIMIT ${limit}`).then((r) => r.map((x) => ({ k: String(x.k), v: num(x.v) })));
   const [countries, pages] = await Promise.all([top('blob4', 100), top('blob1', 300)]);
   return suggestLanguages(countries, pages);
 }
@@ -124,9 +126,9 @@ const withShare = (list, total) => list.map((x) => ({ ...x, n: total ? `${Math.r
 async function panel(env, site, w, key, sql) {
   if (key === 'languages') return languages(site, w, sql);
   const col = PANELS[key], kind = KIND[key] || '';
-  const agg = kind ? 'SUM(_sample_interval)' : 'COUNT(DISTINCT blob8)';
+  const agg = kind ? 'SUM(_sample_interval)' : 'COUNT(DISTINCT ${PERSON})';
   const rows = await sql(`SELECT ${col} AS k, ${agg} AS v ${base(site, win(w), kind)} AND ${col} != '' GROUP BY k ORDER BY v DESC LIMIT 10`);
-  if (key === 'visitorlangs') return withShare(rows.map((r) => ({ k: nameOf(String(r.k)), code: String(r.k), v: num(r.v) })), num((await sql(`SELECT COUNT(DISTINCT blob8) AS uv ${base(site, win(w))}`))[0]?.uv));
+  if (key === 'visitorlangs') return withShare(rows.map((r) => ({ k: nameOf(String(r.k)), code: String(r.k), v: num(r.v) })), num((await sql(`SELECT COUNT(DISTINCT ${PERSON}) AS uv ${base(site, win(w))}`))[0]?.uv));
   return rows.map((r) => ({ k: String(r.k), v: num(r.v) }));
 }
 
@@ -160,7 +162,7 @@ export async function siteStats(env, site, range, parts, { sql = (q) => runSql(e
   // "Current visitors" is cached for 15 seconds, not for the window's TTL, or it shows 0 for ten minutes after you open the site.
   const [main, live] = await Promise.all([
     cached(cache, `${site}/${w.key}/overview`, w.ttl, () => overview(env, site, w, sql)),
-    cached(cache, `${site}/live`, 15, async () => num((await sql(`SELECT COUNT(DISTINCT blob8) AS v ${base(site, "timestamp > NOW() - INTERVAL '5' MINUTE")}`))[0]?.v)),
+    cached(cache, `${site}/live`, 15, async () => num((await sql(`SELECT COUNT(DISTINCT ${PERSON}) AS v ${base(site, "timestamp > NOW() - INTERVAL '5' MINUTE")}`))[0]?.v)),
   ]);
   const out = { site, range: w.from != null ? 'custom' : range, ...main, live, panels: {} };
   await Promise.all(want.map(async (p) => { out.panels[p] = await cached(cache, `${site}/${w.key}/${p}`, w.ttl, () => panel(env, site, w, p, sql)); }));
@@ -174,9 +176,9 @@ export async function sitesOverview(env, domains, { sql = (q) => runSql(env, q),
   return cached(cache, `sites/${list.join(',')}`, 300, async () => {
     const sites = list.map((d) => `'${d}'`).join(',');
     const [rows, langRows, pathRows] = await Promise.all([
-      sql(`SELECT index1 AS site, toStartOfInterval(timestamp, INTERVAL '1' DAY) AS t, COUNT(DISTINCT blob8) AS v, MAX(timestamp) AS last FROM ${DATASET} WHERE index1 IN (${sites}) AND timestamp > NOW() - INTERVAL '60' DAY GROUP BY site, t ORDER BY t`),
+      sql(`SELECT index1 AS site, toStartOfInterval(timestamp, INTERVAL '1' DAY) AS t, COUNT(DISTINCT ${PERSON}) AS v, MAX(timestamp) AS last FROM ${DATASET} WHERE index1 IN (${sites}) AND timestamp > NOW() - INTERVAL '60' DAY GROUP BY site, t ORDER BY t`),
       // The languages are extra: if these two fail the cards still show without them.
-      sql(`SELECT index1 AS site, blob16 AS k, COUNT(DISTINCT blob8) AS v FROM ${DATASET} WHERE index1 IN (${sites}) AND blob14 = '' AND blob16 != '' AND timestamp > NOW() - INTERVAL '30' DAY GROUP BY site, k ORDER BY v DESC LIMIT 500`).catch(() => []),
+      sql(`SELECT index1 AS site, blob16 AS k, COUNT(DISTINCT ${PERSON}) AS v FROM ${DATASET} WHERE index1 IN (${sites}) AND blob14 = '' AND blob16 != '' AND timestamp > NOW() - INTERVAL '30' DAY GROUP BY site, k ORDER BY v DESC LIMIT 500`).catch(() => []),
       sql(`SELECT index1 AS site, blob1 AS k FROM ${DATASET} WHERE index1 IN (${sites}) AND blob14 = '' AND blob1 LIKE '/__/%' AND timestamp > NOW() - INTERVAL '30' DAY GROUP BY site, k LIMIT 500`).catch(() => []),
     ]);
     const toAdd = languagesToAdd(langRows, pathRows);
