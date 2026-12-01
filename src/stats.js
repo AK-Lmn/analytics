@@ -4,8 +4,8 @@
 import { languagesToAdd, nameOf, suggestLanguages } from './languages.js';
 
 const DATASET = 'flisk_analytics';
-// One person per city: the same country + city (blob4 + blob12) counts as one visitor. No city known: fall back to the daily hash (blob8).
-const PERSON = "if(blob12 != '', concat(blob4, '/', blob12), blob8)";
+// One person per city: the same city (blob12) counts as one visitor. No city known: fall back to the daily hash (blob8).
+const PERSON = "IF(blob12 != '', blob12, blob8)";
 export const RANGES = { today: { n: 1, step: 'HOUR', ttl: 60 }, '7d': { n: 7, step: 'DAY', ttl: 300 }, '30d': { n: 30, step: 'DAY', ttl: 600 }, '12m': { n: 365, step: 'WEEK', ttl: 3600 } };
 export const PANELS = {
   channels: 'blob3', sources: 'blob2', campaigns: 'blob10', themes: 'blob13', pages: 'blob1',
@@ -21,11 +21,14 @@ const SITE_RE = /^[a-z0-9]([a-z0-9.-]{0,98}[a-z0-9])?$/;
 export const validDomain = (d) => SITE_RE.test(String(d || '')) && d.includes('.');
 
 export async function runSql(env, sql, fetchImpl = fetch) {
-  const res = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`, {
+  const post = (q) => fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`, {
     method: 'POST',
     headers: { authorization: `Bearer ${env.CF_API_TOKEN}`, 'content-type': 'text/plain' },
-    body: sql,
+    body: q,
   });
+  let res = await post(sql);
+  // If Analytics Engine rejects the by-city count, count by the daily visitor hash again instead of showing 0.
+  if (!res.ok && sql.includes(PERSON)) res = await post(sql.split(PERSON).join('blob8'));
   // Keep the first part of the answer: Analytics Engine says what is wrong with a query there.
   if (!res.ok) throw new Error(`sql ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`);
   const j = await res.json();
