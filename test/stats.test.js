@@ -156,11 +156,11 @@ test('the counting rule is picked once: a rejected query moves to the next rule 
   const warned = [];
   const warn = console.warn; console.warn = (m) => warned.push(m);
   try {
-    const run = async (q) => { asked.push(q); if (q.includes('concat')) throw new Error('sql 400: no concat'); return []; };
+    const run = async (q) => { asked.push(q); if (q.includes('concat')) throw new Error('sql 422: Input was invalid: unknown function call: CONCAT'); return []; };
     expect(await countingTier({}, run)).toBe(1);
     expect(await countingTier({}, run)).toBe(1);
     expect(asked).toHaveLength(2);
-    expect(warned[0]).toContain('no concat');
+    expect(warned[0]).toContain('unknown function call: CONCAT');
     resetCountingTier();
     expect(await countingTier({}, async () => { throw new Error('sql 503: down'); })).toBe(0);
     expect(warned).toHaveLength(1);
@@ -199,5 +199,16 @@ test('bad input, an empty site list and the activity log never run the probe', a
   await siteLogs({}, 'flisk.sh', {}, { sql, cache: fakeCache() });
   const probes = asked;
   expect(probes).toBe(1); // only the log query itself, no probe
+  resetCountingTier();
+});
+
+test('a rate limit (429) is not a rejected rule: nothing is remembered and the next request probes again', async () => {
+  resetCountingTier();
+  let n = 0;
+  const limited = async () => { n++; throw new Error('sql 429: slow down'); };
+  expect(await countingTier({}, limited)).toBe(0);
+  expect(await countingTier({}, limited)).toBe(0);
+  expect(n).toBe(2);
+  expect(await countingTier({}, async () => [])).toBe(0);
   resetCountingTier();
 });

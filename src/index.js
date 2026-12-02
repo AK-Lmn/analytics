@@ -138,7 +138,8 @@ async function route(request, env) {
       const q = url.searchParams;
       const out = await siteStats(env, site, q.get('range') || '30d', parts, { from: q.get('from') ?? undefined, to: q.get('to') ?? undefined, by: q.get('by') ?? undefined });
       return out ? json(200, out) : json(400, { error: 'bad range' });
-    } catch {
+    } catch (e) {
+      console.error('stats failed', site, String(e?.message ?? e).slice(0, 300));
       return json(502, { error: 'stats unavailable' });
     }
   }
