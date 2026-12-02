@@ -38,6 +38,29 @@ test('the home page has exactly one meta description of a useful length', async 
   expect(matches[0][1]).toContain('Cookieless analytics');
 });
 
+test('only the cookie-free landing page can be cached and revalidated', async () => {
+  const env = fakeEnv();
+  const home = (init) => handle(new Request('https://analytics.flisk.si/', init), env);
+  const first = await home();
+  const tag = first.headers.get('etag');
+  expect(first.headers.get('cache-control')).toBe('public, max-age=300');
+  expect(first.headers.get('vary')).toBe('Cookie');
+  expect(tag).toBeTruthy();
+  const repeat = await home({ headers: { 'if-none-match': `"other", ${tag}` } });
+  expect(repeat.status).toBe(304);
+  expect(repeat.headers.get('vary')).toBe('Cookie');
+  expect(await repeat.text()).toBe('');
+  const head = await home({ method: 'HEAD' });
+  expect(head.headers.get('etag')).toBe(tag);
+  expect(await head.text()).toBe('');
+  for (const path of ['/', '/api/sites', '/api/stats']) {
+    const response = await as(env, 'odykyi', path, { headers: { 'if-none-match': tag } });
+    expect(response.status).not.toBe(304);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    if (path === '/') expect(response.headers.get('vary')).toBe('Cookie');
+  }
+});
+
 test('only logins on the list get in, even with a valid GitHub sign-in', async () => {
   const env = fakeEnv();
   expect(allowed(env, 'ODYKYI')).toBe(true);
