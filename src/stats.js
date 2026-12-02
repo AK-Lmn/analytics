@@ -37,10 +37,16 @@ export async function runSql(env, sql, fetchImpl = fetch) {
   return j.data || [];
 }
 
-export const resetCountingTier = () => { tier = 0; tierChecked = false; };
+export const resetCountingTier = () => { tier = 0; tierChecked = false; probing = null; };
 // Picks the counting expression once per Worker with a one-day probe, so every number on a page uses the same rule. Only a rejected query (HTTP 400) moves on to the next one, and the rejection is logged.
+let probing = null;
 export async function countingTier(env, run = (q) => runSql(env, q)) {
   if (tierChecked) return tier;
+  // Requests that arrive together on a cold Worker wait for the same probe.
+  probing ??= probeTier(run).finally(() => { probing = null; });
+  return probing;
+}
+async function probeTier(run) {
   for (let i = 0; i < TIERS.length; i++) {
     try {
       await run(`SELECT COUNT(DISTINCT ${TIERS[i]}) AS uv FROM ${DATASET} WHERE timestamp > NOW() - INTERVAL '1' DAY`);
@@ -157,7 +163,6 @@ async function panel(env, site, w, key, sql) {
 
 // The newest events, pageviews and link clicks together, for the activity log. Looks back at most 7 days.
 export async function siteLogs(env, site, { limit = 50, kind = '' } = {}, { sql = (q) => runSql(env, q), cache = globalThis.caches?.default } = {}) {
-  await countingTier(env, sql);
   if (!validDomain(site)) return null;
   const n = Math.min(Math.max(Math.floor(Number(limit)) || 50, 1), 200);
   const only = kind === 'click' ? "AND blob14 = 'click'" : kind === 'pageview' ? "AND blob14 = ''" : '';
@@ -179,10 +184,10 @@ async function cached(cache, name, ttl, make) {
 
 // `sql` and `cache` are injectable for tests. `from`, `to` (epoch ms) and `by` (hour, day or week) pick a custom window and interval.
 export async function siteStats(env, site, range, parts, { sql = (q) => runSql(env, q), cache = globalThis.caches?.default, from, to, by } = {}) {
-  await countingTier(env, sql);
   if (!validDomain(site)) return null;
   const w = resolveWindow({ range, from, to, by });
   if (!w) return null;
+  await countingTier(env, sql);
   const want = [...new Set(parts.filter((p) => PANELS[p] || DERIVED.includes(p)))];
   // "Current visitors" is cached for 15 seconds, not for the window's TTL, or it shows 0 for ten minutes after you open the site.
   const [main, live] = await Promise.all([
@@ -196,9 +201,9 @@ export async function siteStats(env, site, range, parts, { sql = (q) => runSql(e
 
 // The sites page: 60 days of daily visitors for every site in one query.
 export async function sitesOverview(env, domains, { sql = (q) => runSql(env, q), cache = globalThis.caches?.default } = {}) {
-  await countingTier(env, sql);
   const list = domains.filter(validDomain).sort();
   if (!list.length) return [];
+  await countingTier(env, sql);
   return cached(cache, `sites/${list.join(',')}`, 300, async () => {
     const sites = list.map((d) => `'${d}'`).join(',');
     const [rows, langRows, pathRows] = await Promise.all([
