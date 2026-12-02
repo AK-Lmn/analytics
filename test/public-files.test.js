@@ -10,6 +10,22 @@ test('the public favicon is the Flisk SVG, without sign-in or external requests'
   expect(await res.text()).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
 });
 
+test.each(['/', '/hi/'])('the page at %s declares the Flisk touch icon', async (path) => {
+  const res = await get(path);
+  expect(await res.text()).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png">');
+});
+
+test('the public touch icon is a cacheable 180×180 PNG', async () => {
+  const res = await get('/apple-touch-icon.png');
+  expect(res.status).toBe(200);
+  expect(res.headers.get('content-type')).toBe('image/png');
+  expect(res.headers.get('cache-control')).toBe('public, max-age=86400');
+  const png = Buffer.from(await res.arrayBuffer());
+  expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+  expect(png.readUInt32BE(16)).toBe(180);
+  expect(png.readUInt32BE(20)).toBe(180);
+});
+
 test('the sitemap lists the English landing page and its Hindi twin, each with the full hreflang set', async () => {
   const res = await get('/sitemap.xml');
   expect(res.status).toBe(200);
