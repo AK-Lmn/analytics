@@ -38,7 +38,7 @@ export async function runSql(env, sql, fetchImpl = fetch) {
 }
 
 export const resetCountingTier = () => { tier = 0; tierChecked = false; probing = null; };
-// Picks the counting expression once per Worker with a one-day probe, so every number on a page uses the same rule. Only a rejected query (HTTP 4xx, Analytics Engine answers 422 for an unknown function) moves on to the next one, and the rejection is logged.
+// Picks the counting expression once per Worker with a one-day probe, so every number on a page uses the same rule. Only a rejected query (HTTP 400, or 422 for an unknown function) moves on; a 429 or 5xx is temporary and is tried again on the next request moves on to the next one, and the rejection is logged.
 let probing = null;
 export async function countingTier(env, run = (q) => runSql(env, q)) {
   if (tierChecked) return tier;
@@ -53,7 +53,7 @@ async function probeTier(run) {
       tier = i; tierChecked = true;
       return tier;
     } catch (e) {
-      if (!/^sql 4\d\d/.test(String(e?.message))) return tier;
+      if (!/^sql (400|422)\b/.test(String(e?.message))) return tier;
       console.warn(`visitor count ${i} rejected: ${String(e?.message).slice(0, 200)}`);
     }
   }
