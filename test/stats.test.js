@@ -145,5 +145,14 @@ test('every visitor count groups by city and no query keeps a raw ${...} placeho
   for (const q of seen) expect(q).not.toContain('${');
   const counts = seen.filter((q) => q.includes('COUNT(DISTINCT'));
   expect(counts.length).toBeGreaterThan(5);
-  for (const q of counts.filter((x) => !x.includes('blob9) AS visits') || x.includes('blob12'))) expect(q).toContain("if(blob12 != ''");
+  for (const q of counts.filter((x) => !x.includes('blob9) AS visits') || x.includes('blob12'))) expect(q).toContain("IF(blob12 != ''");
+});
+
+test('runSql counts by the visitor hash again when Analytics Engine rejects the by-city count', async () => {
+  const { runSql } = await import('../src/stats.js');
+  const bodies = [];
+  const f = async (_u, o) => { bodies.push(o.body); return bodies.length === 1 ? new Response('bad', { status: 400 }) : Response.json({ data: [{ uv: 3 }] }); };
+  const q = "SELECT COUNT(DISTINCT IF(blob12 != '', blob12, blob8)) AS uv FROM d";
+  expect(await runSql({}, q, f)).toEqual([{ uv: 3 }]);
+  expect(bodies[1]).toBe('SELECT COUNT(DISTINCT blob8) AS uv FROM d');
 });
