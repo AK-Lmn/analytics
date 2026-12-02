@@ -26,6 +26,26 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
 const html = (body, status = 200) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', ...SECURITY } });
 const redirect = (location, cookie) => { const h = new Headers({ location }); if (cookie) for (const c of [].concat(cookie)) h.append('set-cookie', c); return new Response(null, { status: 303, headers: h }); };
 
+const landing = loginPage();
+let landingTag;
+async function landingPage(request) {
+  const head = request.method === 'HEAD';
+  const response = html(head ? null : landing);
+  response.headers.append('vary', 'Cookie');
+  if (request.headers.has('cookie')) return response;
+
+  landingTag ??= crypto.subtle.digest('SHA-256', new TextEncoder().encode(landing))
+    .then((digest) => `W/"${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}"`);
+  const etag = await landingTag;
+  response.headers.set('etag', etag);
+  response.headers.set('cache-control', 'public, max-age=300');
+  const matches = request.headers.get('if-none-match')?.split(',').some((value) => {
+    const tag = value.trim();
+    return tag === '*' || tag.replace(/^W\//, '') === etag.slice(2);
+  });
+  return matches ? new Response(null, { status: 304, headers: response.headers }) : response;
+}
+
 const STATE = 'fa_state';
 const PAGES = /^\/(new|tokens|sites|site\/[^/]+(\/install)?)?$/;
 // Pages that only ever read. `/sites` and `/tokens` also take a POST.
@@ -91,12 +111,17 @@ async function route(request, env) {
   const bearer = isApi && !session ? await bearerLogin(env, request) : '';
   if (!bearer && (!session || !allowed(env, session.login))) {
     if (isApi) return json(401, { error: 'sign in' });
+    if (path === '/') return landingPage(request);
     // Only real pages show the sign-in; any other address is a plain 404.
     return PAGES.test(path) ? html(loginPage()) : html(notFoundPage(), 404);
   }
   const login = bearer || session.login;
 
-  if (path === '/' && (method === 'GET' || method === 'HEAD')) return html(sitesPage(login));
+  if (path === '/' && (method === 'GET' || method === 'HEAD')) {
+    const response = html(method === 'HEAD' ? null : sitesPage(login));
+    response.headers.append('vary', 'Cookie');
+    return response;
+  }
   if (path === '/new' && method === 'GET') return html(newSitePage(login));
   if (path === '/sites' && method === 'POST') {
     if (!sameOrigin(request, env.PUBLIC_ORIGIN)) return html(messagePage('Not allowed', 'Add sites from the cabinet.', login), 403);
