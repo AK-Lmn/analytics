@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { fakeCache } from './helpers.js';
-import { fillBuckets, fillSeries, resolveWindow, siteLogs, sitesOverview, siteStats, validDomain } from '../src/stats.js';
+import { countingTier, resetCountingTier, fillBuckets, runSql, fillSeries, resolveWindow, siteLogs, sitesOverview, siteStats, validDomain } from '../src/stats.js';
 
+await countingTier({}, async () => []);
 const day = (n, now) => new Date(now - n * 86400e3).toISOString().slice(0, 10) + ' 00:00:00';
 
 test('empty days are filled with zero so the chart has no holes', () => {
@@ -148,11 +149,32 @@ test('every visitor count groups by city and no query keeps a raw ${...} placeho
   for (const q of counts.filter((x) => !x.includes('blob9) AS visits') || x.includes('blob12'))) expect(q).toContain("IF(blob12 != ''");
 });
 
-test('runSql counts by the visitor hash again when Analytics Engine rejects the by-city count', async () => {
-  const { runSql } = await import('../src/stats.js');
-  const bodies = [];
-  const f = async (_u, o) => { bodies.push(o.body); return bodies.length === 1 ? new Response('bad', { status: 400 }) : Response.json({ data: [{ uv: 3 }] }); };
-  const q = "SELECT COUNT(DISTINCT IF(blob12 != '', blob12, blob8)) AS uv FROM d";
-  expect(await runSql({}, q, f)).toEqual([{ uv: 3 }]);
-  expect(bodies[1]).toBe('SELECT COUNT(DISTINCT blob8) AS uv FROM d');
+test('the counting rule is picked once: a rejected query moves to the next rule and is logged, a server error is not treated as a rejection', async () => {
+  resetCountingTier();
+  const asked = [];
+  const warned = [];
+  const warn = console.warn; console.warn = (m) => warned.push(m);
+  try {
+    const run = async (q) => { asked.push(q); if (q.includes('concat')) throw new Error('sql 400: no concat'); return []; };
+    expect(await countingTier({}, run)).toBe(1);
+    expect(await countingTier({}, run)).toBe(1);
+    expect(asked).toHaveLength(2);
+    expect(warned[0]).toContain('no concat');
+    resetCountingTier();
+    expect(await countingTier({}, async () => { throw new Error('sql 503: down'); })).toBe(0);
+    expect(warned).toHaveLength(1);
+  } finally { console.warn = warn; resetCountingTier(); }
+});
+
+test('the first counting rule keeps the country, so London CA and London UK stay two visitors', async () => {
+  resetCountingTier();
+  const seen = [];
+  await countingTier({}, async (q) => { seen.push(q); return []; });
+  expect(seen[0]).toContain("concat(blob4, '/', blob12)");
+  resetCountingTier();
+});
+
+test('runSql does not retry: a rejected query throws with the original answer', async () => {
+  const f = async () => new Response('bad query', { status: 400 });
+  await expect(runSql({}, 'SELECT 1', f)).rejects.toThrow('sql 400: bad query');
 });
