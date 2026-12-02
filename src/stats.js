@@ -4,8 +4,12 @@
 import { languagesToAdd, nameOf, suggestLanguages } from './languages.js';
 
 const DATASET = 'flisk_analytics';
-// One person per city: the same city (blob12) counts as one visitor. No city known: fall back to the daily hash (blob8).
-const PERSON = "IF(blob12 != '', blob12, blob8)";
+// One person per city: the same city (country + city) counts as one visitor. No city known: fall back to the daily hash (blob8).
+// Tried in order, the first one Analytics Engine accepts is used for every count (see countingTier). Same city name in two countries stays two people in the first one.
+const TIERS = ["IF(blob12 != '', concat(blob4, '/', blob12), blob8)", "IF(blob12 != '', blob12, blob8)", 'blob8'];
+let tier = 0;
+let tierChecked = false;
+const person = () => TIERS[tier];
 export const RANGES = { today: { n: 1, step: 'HOUR', ttl: 60 }, '7d': { n: 7, step: 'DAY', ttl: 300 }, '30d': { n: 30, step: 'DAY', ttl: 600 }, '12m': { n: 365, step: 'WEEK', ttl: 3600 } };
 export const PANELS = {
   channels: 'blob3', sources: 'blob2', campaigns: 'blob10', themes: 'blob13', pages: 'blob1',
@@ -26,13 +30,35 @@ export async function runSql(env, sql, fetchImpl = fetch) {
     headers: { authorization: `Bearer ${env.CF_API_TOKEN}`, 'content-type': 'text/plain' },
     body: q,
   });
-  let res = await post(sql);
-  // If Analytics Engine rejects the by-city count, count by the daily visitor hash again instead of showing 0.
-  if (!res.ok && sql.includes(PERSON)) res = await post(sql.split(PERSON).join('blob8'));
+  const res = await post(sql);
   // Keep the first part of the answer: Analytics Engine says what is wrong with a query there.
   if (!res.ok) throw new Error(`sql ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`);
   const j = await res.json();
   return j.data || [];
+}
+
+export const resetCountingTier = () => { tier = 0; tierChecked = false; probing = null; };
+// Picks the counting expression once per Worker with a one-day probe, so every number on a page uses the same rule. Only a rejected query (HTTP 400) moves on to the next one, and the rejection is logged.
+let probing = null;
+export async function countingTier(env, run = (q) => runSql(env, q)) {
+  if (tierChecked) return tier;
+  // Requests that arrive together on a cold Worker wait for the same probe.
+  probing ??= probeTier(run).finally(() => { probing = null; });
+  return probing;
+}
+async function probeTier(run) {
+  for (let i = 0; i < TIERS.length; i++) {
+    try {
+      await run(`SELECT COUNT(DISTINCT ${TIERS[i]}) AS uv FROM ${DATASET} WHERE timestamp > NOW() - INTERVAL '1' DAY`);
+      tier = i; tierChecked = true;
+      return tier;
+    } catch (e) {
+      if (!String(e?.message).startsWith('sql 400')) return tier;
+      console.warn(`visitor count ${i} rejected: ${String(e?.message).slice(0, 200)}`);
+    }
+  }
+  tier = TIERS.length - 1; tierChecked = true;
+  return tier;
 }
 
 // A window is a preset ({ n } days back from now) or a custom { from, to } in epoch ms, already rounded to whole hours.
@@ -102,9 +128,9 @@ export function fillSeries(rows, range, now = Date.now()) {
 async function overview(env, site, w, sql) {
   const { step } = w;
   const [cur, prev, series, sess] = await Promise.all([
-    sql(`SELECT SUM(_sample_interval) AS pv, COUNT(DISTINCT ${PERSON}) AS uv, COUNT(DISTINCT blob9) AS visits ${base(site, win(w))}`),
-    sql(`SELECT SUM(_sample_interval) AS pv, COUNT(DISTINCT ${PERSON}) AS uv, COUNT(DISTINCT blob9) AS visits ${base(site, win(w, true))}`),
-    sql(`SELECT toStartOfInterval(timestamp, INTERVAL '1' ${step}) AS t, COUNT(DISTINCT ${PERSON}) AS v, SUM(_sample_interval) AS pv, COUNT(DISTINCT blob9) AS vs ${base(site, win(w))} GROUP BY t ORDER BY t`),
+    sql(`SELECT SUM(_sample_interval) AS pv, COUNT(DISTINCT ${person()}) AS uv, COUNT(DISTINCT blob9) AS visits ${base(site, win(w))}`),
+    sql(`SELECT SUM(_sample_interval) AS pv, COUNT(DISTINCT ${person()}) AS uv, COUNT(DISTINCT blob9) AS visits ${base(site, win(w, true))}`),
+    sql(`SELECT toStartOfInterval(timestamp, INTERVAL '1' ${step}) AS t, COUNT(DISTINCT ${person()}) AS v, SUM(_sample_interval) AS pv, COUNT(DISTINCT blob9) AS vs ${base(site, win(w))} GROUP BY t ORDER BY t`),
     // Bounce and duration need a subquery. If Analytics Engine refuses it these two show a dash instead of failing the page.
     sql(`SELECT COUNT() AS sessions, SUM(IF(pv = 1, 1, 0)) AS bounces, AVG(dur) AS dur FROM (SELECT blob9 AS sid, SUM(_sample_interval) AS pv, toUnixTimestamp(MAX(timestamp)) - toUnixTimestamp(MIN(timestamp)) AS dur ${base(site, win(w))} GROUP BY sid)`).catch(() => null),
   ]);
@@ -118,7 +144,7 @@ async function overview(env, site, w, sql) {
 }
 
 async function languages(site, w, sql) {
-  const top = (col, limit) => sql(`SELECT ${col} AS k, COUNT(DISTINCT ${PERSON}) AS v ${base(site, win(w))} AND ${col} != '' GROUP BY k ORDER BY v DESC LIMIT ${limit}`).then((r) => r.map((x) => ({ k: String(x.k), v: num(x.v) })));
+  const top = (col, limit) => sql(`SELECT ${col} AS k, COUNT(DISTINCT ${person()}) AS v ${base(site, win(w))} AND ${col} != '' GROUP BY k ORDER BY v DESC LIMIT ${limit}`).then((r) => r.map((x) => ({ k: String(x.k), v: num(x.v) })));
   const [countries, pages] = await Promise.all([top('blob4', 100), top('blob1', 300)]);
   return suggestLanguages(countries, pages);
 }
@@ -129,9 +155,9 @@ const withShare = (list, total) => list.map((x) => ({ ...x, n: total ? `${Math.r
 async function panel(env, site, w, key, sql) {
   if (key === 'languages') return languages(site, w, sql);
   const col = PANELS[key], kind = KIND[key] || '';
-  const agg = kind ? 'SUM(_sample_interval)' : `COUNT(DISTINCT ${PERSON})`;
+  const agg = kind ? 'SUM(_sample_interval)' : `COUNT(DISTINCT ${person()})`;
   const rows = await sql(`SELECT ${col} AS k, ${agg} AS v ${base(site, win(w), kind)} AND ${col} != '' GROUP BY k ORDER BY v DESC LIMIT 10`);
-  if (key === 'visitorlangs') return withShare(rows.map((r) => ({ k: nameOf(String(r.k)), code: String(r.k), v: num(r.v) })), num((await sql(`SELECT COUNT(DISTINCT ${PERSON}) AS uv ${base(site, win(w))}`))[0]?.uv));
+  if (key === 'visitorlangs') return withShare(rows.map((r) => ({ k: nameOf(String(r.k)), code: String(r.k), v: num(r.v) })), num((await sql(`SELECT COUNT(DISTINCT ${person()}) AS uv ${base(site, win(w))}`))[0]?.uv));
   return rows.map((r) => ({ k: String(r.k), v: num(r.v) }));
 }
 
@@ -148,7 +174,7 @@ export async function siteLogs(env, site, { limit = 50, kind = '' } = {}, { sql 
 
 // Each piece (the overview, then every panel) is cached on its own, so opening another tab costs one query, not seven.
 async function cached(cache, name, ttl, make) {
-  const key = new Request(`https://stats.invalid/${name}`);
+  const key = new Request(`https://stats.invalid/${name}@${tier}`);
   const hit = await cache?.match(key);
   if (hit) return hit.json();
   const value = await make();
@@ -161,11 +187,12 @@ export async function siteStats(env, site, range, parts, { sql = (q) => runSql(e
   if (!validDomain(site)) return null;
   const w = resolveWindow({ range, from, to, by });
   if (!w) return null;
+  await countingTier(env, sql);
   const want = [...new Set(parts.filter((p) => PANELS[p] || DERIVED.includes(p)))];
   // "Current visitors" is cached for 15 seconds, not for the window's TTL, or it shows 0 for ten minutes after you open the site.
   const [main, live] = await Promise.all([
     cached(cache, `${site}/${w.key}/overview`, w.ttl, () => overview(env, site, w, sql)),
-    cached(cache, `${site}/live`, 15, async () => num((await sql(`SELECT COUNT(DISTINCT ${PERSON}) AS v ${base(site, "timestamp > NOW() - INTERVAL '5' MINUTE")}`))[0]?.v)),
+    cached(cache, `${site}/live`, 15, async () => num((await sql(`SELECT COUNT(DISTINCT ${person()}) AS v ${base(site, "timestamp > NOW() - INTERVAL '5' MINUTE")}`))[0]?.v)),
   ]);
   const out = { site, range: w.from != null ? 'custom' : range, ...main, live, panels: {} };
   await Promise.all(want.map(async (p) => { out.panels[p] = await cached(cache, `${site}/${w.key}/${p}`, w.ttl, () => panel(env, site, w, p, sql)); }));
@@ -176,12 +203,13 @@ export async function siteStats(env, site, range, parts, { sql = (q) => runSql(e
 export async function sitesOverview(env, domains, { sql = (q) => runSql(env, q), cache = globalThis.caches?.default } = {}) {
   const list = domains.filter(validDomain).sort();
   if (!list.length) return [];
+  await countingTier(env, sql);
   return cached(cache, `sites/${list.join(',')}`, 300, async () => {
     const sites = list.map((d) => `'${d}'`).join(',');
     const [rows, langRows, pathRows] = await Promise.all([
-      sql(`SELECT index1 AS site, toStartOfInterval(timestamp, INTERVAL '1' DAY) AS t, COUNT(DISTINCT ${PERSON}) AS v, MAX(timestamp) AS last FROM ${DATASET} WHERE index1 IN (${sites}) AND timestamp > NOW() - INTERVAL '60' DAY GROUP BY site, t ORDER BY t`),
+      sql(`SELECT index1 AS site, toStartOfInterval(timestamp, INTERVAL '1' DAY) AS t, COUNT(DISTINCT ${person()}) AS v, MAX(timestamp) AS last FROM ${DATASET} WHERE index1 IN (${sites}) AND timestamp > NOW() - INTERVAL '60' DAY GROUP BY site, t ORDER BY t`),
       // The languages are extra: if these two fail the cards still show without them.
-      sql(`SELECT index1 AS site, blob16 AS k, COUNT(DISTINCT ${PERSON}) AS v FROM ${DATASET} WHERE index1 IN (${sites}) AND blob14 = '' AND blob16 != '' AND timestamp > NOW() - INTERVAL '30' DAY GROUP BY site, k ORDER BY v DESC LIMIT 500`).catch(() => []),
+      sql(`SELECT index1 AS site, blob16 AS k, COUNT(DISTINCT ${person()}) AS v FROM ${DATASET} WHERE index1 IN (${sites}) AND blob14 = '' AND blob16 != '' AND timestamp > NOW() - INTERVAL '30' DAY GROUP BY site, k ORDER BY v DESC LIMIT 500`).catch(() => []),
       sql(`SELECT index1 AS site, blob1 AS k FROM ${DATASET} WHERE index1 IN (${sites}) AND blob14 = '' AND blob1 LIKE '/__/%' AND timestamp > NOW() - INTERVAL '30' DAY GROUP BY site, k LIMIT 500`).catch(() => []),
     ]);
     const toAdd = languagesToAdd(langRows, pathRows);
