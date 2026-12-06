@@ -8,7 +8,8 @@ test('SECURITY.md exists and explains how to report privately', () => {
   const path = resolve(root, 'SECURITY.md');
   expect(existsSync(path)).toBe(true);
   const content = readFileSync(path, 'utf8');
-  expect(content).toMatch(/security\/advisories\/new|security@flisk\.sh/);
+  expect(content).toContain('security/advisories/new');
+  expect(content).toContain('hello@flisk.sh');
 });
 
 test('CONTRIBUTING.md exists and names the test command', () => {
